@@ -2,7 +2,8 @@
 # 容器名、端口、数据卷均独立；pgvector 使用 15432，redis 使用 16379
 #
 # 常用命令：
-#   docker compose up -d                                              # 启动 postgres + redis
+#   docker compose up -d                                              # 启动 postgres + redis + ollama
+#   docker compose exec ollama ollama pull qwen2.5:3b                 # 首次使用拉取 LLM 模型
 #   docker compose run --rm python-ai python embed_and_store.py       # 入库（显式 run 不受 profile 限制）
 #   docker compose run --rm python-ai python search.py --query "退款审核通过后多久到账"
 #   docker compose down                                               # 停止（保留数据卷）
@@ -54,6 +55,28 @@ services:
     networks:
       - default
 
+  # 本地 LLM：OpenAI 兼容接口 http://localhost:11434/v1
+  # 首次使用需拉取模型：docker compose exec ollama ollama pull qwen2.5:3b
+  ollama:
+    image: ollama/ollama:latest
+    container_name: rag-ollama
+    restart: always
+    environment:
+      TZ: "${TZ:-Asia/Shanghai}"
+      OLLAMA_KEEP_ALIVE: "${OLLAMA_KEEP_ALIVE:-30m}"   # 模型在内存中驻留时长，避免每次请求重新加载
+      OLLAMA_NUM_PARALLEL: "1"
+    ports:
+      - "${OLLAMA_HOST_PORT:-11434}:11434"
+    volumes:
+      - ollama_data:/root/.ollama
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - default
+
   # 目前只承载入库 / 检索脚本，按需通过 `docker compose --profile app run --rm` 执行；
   # Stage 6 接入 FastAPI 后改为常驻服务，并从 profile 中移出。
   python-ai:
@@ -68,6 +91,10 @@ services:
       DB_DSN: "postgresql://${POSTGRES_USER:-rag}:${POSTGRES_PASSWORD:-ragpass}@postgres:5432/${POSTGRES_DB:-ecommerce_rag}"
       DOCS_DIR: "../docs"
       EMBED_MODEL: "${EMBED_MODEL:-BAAI/bge-base-zh-v1.5}"
+      # 容器内通过 compose 网络访问 ollama 服务
+      LLM_BASE_URL: "http://ollama:11434/v1"
+      LLM_MODEL: "${LLM_MODEL:-qwen2.5:3b}"
+      LLM_API_KEY: "${LLM_API_KEY:-ollama}"
       HF_ENDPOINT: "${HF_ENDPOINT:-https://huggingface.co}"
       TZ: "${TZ:-Asia/Shanghai}"
     volumes:
@@ -76,6 +103,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      ollama:
+        condition: service_healthy
     networks:
       - default
 
@@ -83,6 +112,7 @@ volumes:
   postgres_data:
   redis_data:
   hf_cache:
+  ollama_data:
 
 networks:
   default:

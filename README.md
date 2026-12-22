@@ -10,7 +10,7 @@
 |---|---|---|
 | 文档切分与向量化 | Python + sentence-transformers（`BAAI/bge-base-zh-v1.5`，768 维） | 已使用 |
 | 向量存储与检索 | PostgreSQL + pgvector（`pgvector/pgvector:pg17`，容器 `rag-postgres`，库 `ecommerce_rag`，端口 15432） | 已使用 |
-| 生成层 | LLM（待定） | 计划中 |
+| 生成层 | 本地 LLM：Ollama 容器（`rag-ollama`，端口 11434，OpenAI 兼容接口，默认模型 `qwen2.5:3b`） | 已就绪 |
 | 服务化 | FastAPI + Redis（容器 `rag-redis`，端口 16379）+ PHP 网关 | 计划中 |
 
 ## 目录结构
@@ -52,20 +52,29 @@
 ### 方式一：docker compose（推荐）
 
 ```bash
-# 1. 启动 postgres + redis；首次启动会自动执行 sql/init.sql 建表
+# 1. 启动 postgres + redis + ollama；首次启动会自动执行 sql/init.sql 建表
 docker compose up -d
 
-# 2. 入库：切分 -> 向量化 -> 写入 chunks（会清空重建）
+# 2. 拉取 LLM 模型（首次约 1.9GB，存入 ollama_data 数据卷）
+docker compose exec ollama ollama pull qwen2.5:3b
+
+# 3. 入库：切分 -> 向量化 -> 写入 chunks（会清空重建）
 docker compose run --rm python-ai python embed_and_store.py
 
-# 3. 检索
+# 4. 检索
 docker compose run --rm python-ai python search.py --query "退款审核通过后多久到账" --topk 3
+
+# 5. 测试本地 LLM（OpenAI 兼容接口）
+curl http://localhost:11434/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -d '{"model":"qwen2.5:3b","messages":[{"role":"user","content":"用一句话解释什么是RAG"}]}'
 ```
 
 - `python-ai` 声明在 `app` profile 中，默认 `docker compose up -d` 不会启动它；执行脚本时用 `docker compose run --rm python-ai ...` 临时拉起（显式指定服务名时不受 profile 限制）。
 - 首次执行会把 bge 模型下载到 `hf_cache` 数据卷（走 `HF_ENDPOINT`，默认 `https://huggingface.co`；国内网络可在 `.env` 改为 `https://hf-mirror.com`），之后复用。
 - 改了代码或依赖需要重建镜像时，在 `run` 上加 `--build`：`docker compose run --rm --build python-ai ...`。
 - 数据卷 `postgres_data` 非空时 `sql/init.sql` 不会重复执行；改了建表脚本需要 `docker compose down -v` 后重新 `up -d`（会清空数据，需重新入库）。
+- 关于本地 LLM：macOS 的 Docker Desktop 不支持 GPU 直通，`rag-ollama` 容器内是 CPU 推理，3B 级模型够用但不算快；想要 Metal 加速可改用本机原生 Ollama（接口同为 `http://localhost:11434/v1`，需先停掉容器避免端口冲突）。换模型只需 `docker compose exec ollama ollama pull <模型名>` 并修改 `.env` 的 `LLM_MODEL`。
 
 ### 方式二：本地 venv（开发调试）
 
@@ -86,8 +95,12 @@ cd python-ai/ingest
 | `POSTGRES_HOST_PORT` / `REDIS_HOST_PORT` | 映射到宿主机的端口 | `15432` / `16379` |
 | `TZ` | 时区 | `Asia/Shanghai` |
 | `HF_ENDPOINT` | 容器内下载模型的 HuggingFace 地址 | `https://huggingface.co`（国内可改 `https://hf-mirror.com`） |
+| `LLM_MODEL` | Ollama 中使用的生成模型 | `qwen2.5:3b` |
+| `LLM_BASE_URL` | 宿主机脚本访问 LLM 的 OpenAI 兼容地址 | `http://localhost:11434/v1` |
+| `LLM_API_KEY` | OpenAI 兼容接口的占位密钥（Ollama 不校验） | `ollama` |
+| `OLLAMA_HOST_PORT` / `OLLAMA_KEEP_ALIVE` | Ollama 宿主机端口 / 模型内存驻留时长 | `11434` / `30m` |
 
-> 注意：`DOCS_DIR` 依赖当前工作目录，脚本需在 `python-ai/ingest` 下运行。容器内的 `DB_DSN` 由 compose 覆盖为 `postgresql://...@postgres:5432/...`，与宿主机脚本用的 localhost 地址互不干扰。
+> 注意：`DOCS_DIR` 依赖当前工作目录，脚本需在 `python-ai/ingest` 下运行。容器内的 `DB_DSN`、`LLM_BASE_URL` 由 compose 覆盖为 `postgres:5432`、`http://ollama:11434/v1`，与宿主机脚本用的 localhost 地址互不干扰。
 
 ## 语料说明
 
@@ -128,6 +141,8 @@ cd python-ai/ingest
 ### Stage 2 端到端问答（进行中）
 
 目标：把检索接到 LLM 上，跑通“提问 → 检索 → 生成 → 带引用回答”。
+
+生成层已选定：本地 Ollama 容器 + `qwen2.5:3b`（OpenAI 兼容接口，`.env` 已配置 `LLM_BASE_URL` / `LLM_MODEL` / `LLM_API_KEY`），`answer.py` 直接读取即可。
 
 任务：
 
