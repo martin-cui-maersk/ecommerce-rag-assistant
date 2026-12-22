@@ -1,0 +1,89 @@
+# ecommerce-rag-assistant 专用编排：只包含本项目需要的服务
+# 容器名、端口、数据卷均独立；pgvector 使用 15432，redis 使用 16379
+#
+# 常用命令：
+#   docker compose up -d                                              # 启动 postgres + redis
+#   docker compose run --rm python-ai python embed_and_store.py       # 入库（显式 run 不受 profile 限制）
+#   docker compose run --rm python-ai python search.py --query "退款审核通过后多久到账"
+#   docker compose down                                               # 停止（保留数据卷）
+#   docker compose down -v                                            # 停止并清空数据卷（下次启动会重新执行 sql/init.sql）
+
+name: ecommerce-rag-assistant
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg17
+    container_name: rag-postgres
+    restart: always
+    shm_size: 256mb
+    environment:
+      POSTGRES_DB: "${POSTGRES_DB:-ecommerce_rag}"
+      POSTGRES_USER: "${POSTGRES_USER:-rag}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-ragpass}"
+      TZ: "${TZ:-Asia/Shanghai}"
+    ports:
+      - "${POSTGRES_HOST_PORT:-15432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      # 仅在数据卷为空（首次启动）时自动执行，用于启用 vector 扩展并建 chunks 表
+      - ./sql/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-rag} -d ${POSTGRES_DB:-ecommerce_rag}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks:
+      - default
+
+  redis:
+    image: redis:8.2.2-alpine
+    container_name: rag-redis
+    restart: always
+    command: ["redis-server", "--appendonly", "yes"]
+    environment:
+      TZ: "${TZ:-Asia/Shanghai}"
+    ports:
+      - "${REDIS_HOST_PORT:-16379}:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks:
+      - default
+
+  # 目前只承载入库 / 检索脚本，按需通过 `docker compose --profile app run --rm` 执行；
+  # Stage 6 接入 FastAPI 后改为常驻服务，并从 profile 中移出。
+  python-ai:
+    build:
+      context: ./python-ai
+      dockerfile: Dockerfile
+    image: rag-python-ai:dev
+    container_name: rag-python-ai
+    profiles: ["app"]
+    environment:
+      # 容器内通过 compose 网络访问 postgres 服务，不使用 .env 里给宿主机脚本用的 localhost DSN
+      DB_DSN: "postgresql://${POSTGRES_USER:-rag}:${POSTGRES_PASSWORD:-ragpass}@postgres:5432/${POSTGRES_DB:-ecommerce_rag}"
+      DOCS_DIR: "../docs"
+      EMBED_MODEL: "${EMBED_MODEL:-BAAI/bge-base-zh-v1.5}"
+      HF_ENDPOINT: "${HF_ENDPOINT:-https://huggingface.co}"
+      TZ: "${TZ:-Asia/Shanghai}"
+    volumes:
+      # 缓存 HuggingFace 模型，避免每次 run 都重新下载 bge-base-zh-v1.5
+      - hf_cache:/root/.cache/huggingface
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - default
+
+volumes:
+  postgres_data:
+  redis_data:
+  hf_cache:
+
+networks:
+  default:
+    driver: bridge
