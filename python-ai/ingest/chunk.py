@@ -62,14 +62,14 @@ def load_all_chunks(docs_dir: str):
         all_chunks.extend(chunk_markdown(path))
     return all_chunks
 
-# if __name__ == "__main__":
-#     import json
-#     chunks = load_all_chunks("../../docs")
-#     print(f"total chunks: {len(chunks)}")
-#     for c in chunks[:5]:
-#         print(json.dumps({
-#             "source": c["source"],
-#             "section": c["section"],
-#             "doc_type": c["doc_type"],
-#             "content_preview": c["content"][:80]
-#         }, ensure_ascii=False, indent=2))
+if __name__ == "__main__":
+    import json
+    chunks = load_all_chunks("../docs")
+    print(f"total chunks: {len(chunks)}")
+    for c in chunks[:5]:
+        print(json.dumps({
+            "source": c["source"],
+            "section": c["section"],
+            "doc_type": c["doc_type"],
+            "content_preview": c["content"][:80]
+        }, ensure_ascii=False, indent=2))
