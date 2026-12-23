@@ -51,6 +51,8 @@ def chunk_markdown(path: Path):
             current_section = line[3:].strip()
             buffer = [line]
         else:
+            if current_section == "前言":
+                continue
             buffer.append(line)
     flush()
     return chunks

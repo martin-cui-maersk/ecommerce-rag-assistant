@@ -10,7 +10,7 @@
 |---|---|---|
 | 文档切分与向量化 | Python + sentence-transformers（`BAAI/bge-base-zh-v1.5`，768 维） | 已使用 |
 | 向量存储与检索 | PostgreSQL + pgvector（`pgvector/pgvector:pg17`，容器 `rag-postgres`，库 `ecommerce_rag`，端口 15432） | 已使用 |
-| 生成层 | 本地 LLM：Ollama 容器（`rag-ollama`，端口 11434，OpenAI 兼容接口，默认模型 `qwen2.5:3b`） | 已就绪 |
+| 生成层 | 本地 LLM：Ollama 容器（`rag-ollama`，端口 11434，OpenAI 兼容接口，默认模型 `qwen2.5:3b`） | 已使用 |
 | 服务化 | FastAPI + Redis（容器 `rag-redis`，端口 16379）+ PHP 网关 | 计划中 |
 
 ## 目录结构
@@ -20,9 +20,11 @@
 ├── python-ai/                 # Python AI 侧
 │   ├── docs/                  # 语料：制度文档（Markdown）+ 订单快照（CSV）
 │   ├── ingest/
-│   │   ├── chunk.py           # 按二级标题切分 Markdown，抽取元数据
+│   │   ├── chunk.py           # 按二级标题切分 Markdown，抽取元数据（跳过“前言”块）
 │   │   ├── embed_and_store.py # 向量化并写入 pgvector（TRUNCATE 后重建）
 │   │   ├── search.py          # 余弦相似度检索（CLI）
+│   │   ├── ai_client.py       # 阈值过滤 + 编号 context + 调 LLM（OpenAI 兼容接口）
+│   │   ├── answer.py          # 端到端问答 CLI：answer.py --query "..."
 │   │   └── parse.py           # 预留：结构化数据解析（未实现）
 │   ├── Dockerfile             # python-ai 镜像（CPU 版 torch + 依赖 + 代码）
 │   ├── .dockerignore
@@ -39,8 +41,8 @@
 
 - [x] Stage 0 语料与环境
 - [x] Stage 1 最小检索链路（32 条 chunk，768 维，余弦检索）
-- [ ] **Stage 2 端到端问答 ← 当前阶段**
-- [ ] Stage 3 评测体系
+- [x] Stage 2 端到端问答（26 条 chunk，阈值 0.5，带引用回答）
+- [ ] **Stage 3 评测体系 ← 当前阶段**
 - [ ] Stage 4 检索增强
 - [ ] Stage 5 结构化数据与工具调用
 - [ ] Stage 6 服务化与工程化
@@ -64,7 +66,10 @@ docker compose run --rm python-ai python embed_and_store.py
 # 4. 检索
 docker compose run --rm python-ai python search.py --query "退款审核通过后多久到账" --topk 3
 
-# 5. 测试本地 LLM（OpenAI 兼容接口）
+# 5. 端到端问答（检索 + 本地 LLM + 引用）
+docker compose run --rm python-ai python answer.py --query "退款审核通过后多久到账"
+
+# 6. 测试本地 LLM（OpenAI 兼容接口）
 curl http://localhost:11434/v1/chat/completions \
   -H "Content-Type: application/json" \
   -d '{"model":"qwen2.5:3b","messages":[{"role":"user","content":"用一句话解释什么是RAG"}]}'
@@ -82,6 +87,7 @@ curl http://localhost:11434/v1/chat/completions \
 cd python-ai/ingest
 ../../.venv/bin/python embed_and_store.py
 ../../.venv/bin/python search.py --query "退款审核通过后多久到账" --topk 3
+../../.venv/bin/python answer.py --query "退款审核通过后多久到账"
 ```
 
 ### 环境变量（`.env`）
@@ -136,31 +142,34 @@ cd python-ai/ingest
 - 产出：`chunk.py`（按 `##` 切分 + 元数据）、`embed_and_store.py`（归一化向量入库）、`search.py`（余弦检索 CLI）。
 - 要点：`normalize_embeddings=True` + `<=>` 升序 + `1 - distance` 求余弦相似度；标题行保留在 chunk 内，便于引用。
 - **验收**：32 条 chunk 入库，典型问题 top-3 能命中相关条款。
-- 已知遗留（后续阶段处理）：每篇文档产生 1 条只有头部信息的“前言”块；检索无相似度阈值、无 `permission` 过滤；CSV 未入库；chunk 无长度上限。
+- 已知遗留：前言块、无阈值（已在 Stage 2 解决）；无 `permission` 过滤、CSV 未入库、chunk 无长度上限（后续阶段处理）。
 
-### Stage 2 端到端问答（进行中）
+### Stage 2 端到端问答（已完成）
 
 目标：把检索接到 LLM 上，跑通“提问 → 检索 → 生成 → 带引用回答”。
 
-生成层已选定：本地 Ollama 容器 + `qwen2.5:3b`（OpenAI 兼容接口，`.env` 已配置 `LLM_BASE_URL` / `LLM_MODEL` / `LLM_API_KEY`），`answer.py` 直接读取即可。
+生成层：本地 Ollama 容器 + `qwen2.5:3b`（OpenAI 兼容接口，`.env` 配置 `LLM_BASE_URL` / `LLM_MODEL` / `LLM_API_KEY`）。
 
 任务：
 
-- [ ] `chunk.py` 跳过“前言”块（仅含标题、生效日期、发布部门的块）
-- [ ] 新增 `answer.py`：检索 top-k → 拼 context（带编号、来源、章节）→ 调 LLM → 输出答案 + 引用
-- [ ] 加相似度阈值（bge 余弦从 0.55 左右起调），低于阈值直接回复“知识库没有相关内容”
-- [ ] prompt 约束：只依据资料回答，资料不足明确说不知道，不编造
+- [x] `chunk.py` 跳过“前言”块（仅含标题、生效日期、发布部门的块）→ 入库 26 条
+- [x] 新增 `answer.py` + `ai_client.py`：检索 top-k → 阈值过滤 → 编号 context（`[i] (doc_type | source | section)`）→ 调 LLM → 输出答案 + 引用
+- [x] 加相似度阈值 0.5：无 chunk 过阈值时直接回复“知识库中没有找到足够相关的资料。”，不调 LLM（域外问题 top5 相似度 ≤0.42，0.5 才能让兜底分支生效）
+- [x] prompt 约束：只依据资料回答、资料不足说不知道；补充订单约束——资料只含通用政策，不含具体订单信息，涉及订单号/订单状态时明确说无法查询，不推断
 - [x] 补 `sql/init.sql`，对齐 `docker-compose.yml` 与 `.env.example`
 
-验收：
+验收（全部通过）：
 
-- 问“退款审核通过后多久到账” → 答 1-3 个工作日，并引用 `refund_policy.md` 第 4 条
-- 问“你们卖手机壳吗” → 明确拒答，不硬凑
-- 问“订单 A12345 退款到哪一步了” → 不编造（可以回复查不到，订单查询属于 Stage 5）
+- “退款审核通过后多久到账” → 1-3 个工作日，引用 `[1] faq.md Q1`
+- “你们卖手机壳吗” → 走阈值兜底，回复“知识库中没有找到足够相关的资料。”
+- “订单 A12345 退款到哪一步了” → 明确说明无法查询订单，不根据政策推断（订单查询属于 Stage 5）
+- 加测“换货审核需要多久” → 2 个工作日，引用 `[1] after_sale_policy.md 第4条`
+
+已知遗留：多跳问题“满减订单退款优惠怎么退”答案正确但 top1 命中 FAQ Q6 而非 `promo_rules.md` 第3条（留待 Stage 4）；无 `permission` 过滤；CPU 推理下长回答较慢，请求超时 120s 在机器高负载时可能触发。
 
 知识点：Prompt 组装、上下文窗口、引用溯源、拒答与幻觉边界。
 
-### Stage 3 评测体系
+### Stage 3 评测体系（当前阶段）
 
 目标：把“感觉答得对”变成可度量的数字，作为后续优化的基线。
 

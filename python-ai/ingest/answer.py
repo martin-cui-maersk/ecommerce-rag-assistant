@@ -1,6 +1,13 @@
+import argparse
+from ai_client import chat_with_llm
 
-from ai_client import chatWithAI
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--query", required=True)
+    args = parser.parse_args()
+
+    resp = chat_with_llm(args.query)
+    print(resp)
 
 if __name__ == "__main__":
-    resp = chatWithAI("换货审核需要多久")
-    print(resp)
+    main()
