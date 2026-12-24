@@ -49,7 +49,7 @@
 
 ## 快速开始
 
-所有基础设施都在项目自己的 compose 里，与宿主机上的 `docker-lnmp` 互不影响（本项目 pgvector 用 15432，redis 用 16379 以避开其占用的 6379）。首次使用先把 `.env.example` 复制为 `.env`。
+所有基础设施都在项目自己的 compose 里，首次使用先把 `.env.example` 复制为 `.env`。
 
 ### 方式一：docker compose（推荐）
 
